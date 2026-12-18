@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>NEON RIFT — Multiplayer</title>
+<style>
+:root{--cyan:#00f6ff;--pink:#ff2bd6;--bg:#050612}
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:var(--bg);color:#eafcff;font-family:Inter,Arial,sans-serif}
+canvas{display:block}
+#hud{position:fixed;inset:0;pointer-events:none}
+.panel{background:linear-gradient(135deg,#071322dd,#16091ddd);border:1px solid #00eaff77;box-shadow:0 0 22px #00d9ff22,inset 0 0 18px #ff22cc12;border-radius:12px;backdrop-filter:blur(8px)}
+#brand{position:absolute;top:14px;left:14px;padding:10px 14px;font-weight:900;letter-spacing:3px;color:var(--cyan);text-shadow:0 0 12px var(--cyan)}
+#stats{position:absolute;top:14px;right:14px;padding:10px 14px;min-width:145px;text-align:right;font-size:13px;line-height:1.7}
+#help{position:absolute;bottom:14px;left:14px;padding:9px 12px;font-size:12px;color:#b8dce8}
+#status{position:absolute;top:72px;left:14px;padding:7px 10px;font-size:11px;color:#a6faff}
+button{pointer-events:auto;background:#071c2a;color:#c9fbff;border:1px solid #00eaff88;border-radius:8px;padding:9px 12px;font-weight:700;cursor:pointer}
+button:hover{background:#10364a;box-shadow:0 0 14px #00eaff55}
+#actions{position:absolute;top:14px;left:50%;transform:translateX(-50%);display:flex;gap:8px;pointer-events:auto}
+#shop{position:absolute;inset:0;display:none;align-items:center;justify-content:center;pointer-events:auto;background:#02040bd9}
+#shop .window{width:min(560px,92vw);padding:20px}
+#shop h2{color:var(--cyan);letter-spacing:3px;margin:0 0 6px}
+#shopItems{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:16px}
+.item{padding:12px;border:1px solid #00eaff55;border-radius:10px;background:#07101f}
+.item strong{display:block;margin-bottom:6px}
+.item small{display:block;color:#a8cbd8;min-height:32px}
+.item button{margin-top:9px;width:100%}
+#login{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:radial-gradient(ellipse at center,#101a35,#03040a 70%);pointer-events:auto}
+#login .window{width:min(420px,92vw);padding:24px;text-align:center}
+#login h1{color:var(--cyan);letter-spacing:5px;text-shadow:0 0 18px #00eaff}
+#login p{color:#b6cbd8;line-height:1.5}
+#login input{width:100%;margin:7px 0;padding:11px;background:#050b18;border:1px solid #00eaff66;border-radius:8px;color:white}
+#touch{position:absolute;bottom:25px;right:20px;display:none;gap:8px;pointer-events:auto}
+#touch button{width:58px;height:58px;border-radius:50%;font-size:20px;background:#061b2bcc}
+@media (pointer:coarse){#touch{display:flex}#help{max-width:48vw;font-size:10px}#actions{top:auto;bottom:95px}}
+</style>
+</head>
+<body>
+<div id="hud">
+ <div id="brand" class="panel">NEON RIFT</div>
+ <div id="stats" class="panel">COINS <b id="coins">0</b><br>GESCHW. <b id="speed">0</b> km/h<br>SPIELER <b id="players">1</b></div>
+ <div id="actions"><button id="shopBtn">SHOP</button><button id="colorBtn">FARBE</button></div>
+ <div id="status" class="panel">Verbinde …</div>
+ <div id="help" class="panel">WASD / Pfeile: fahren · Shift: Boost · Maus: Kamera · E: Shop · R: zurücksetzen</div>
+ <div id="touch"><button id="left">◀</button><button id="boost">⚡</button><button id="right">▶</button><button id="gas">▲</button></div>
+</div>
+<div id="login"><div class="window panel">
+ <h1>NEON RIFT</h1><p>Eine offene Neonwelt. Fahre los, entdecke Höhlen und Hügel und triff andere Fahrer live.</p>
+ <input id="nickname" maxlength="16" placeholder="Dein Spielername" value="Rider">
+ <button id="start" style="width:100%;margin-top:8px">WELT BETRETEN</button>
+ <p style="font-size:11px">Für Online-Spiel wird eine Internetverbindung benötigt.</p>
+</div></div>
+<div id="shop"><div class="window panel">
+ <h2>NEON GARAGE</h2><p>Deine Coins: <b id="shopCoins">0</b></p>
+ <div id="shopItems"></div><p style="text-align:right;margin-bottom:0"><button id="closeShop">SCHLIESSEN</button></p>
+</div></div>
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
+
+const SUPABASE_URL = 'https://kotkerzuwywscheeooid.supabase.co';
+const SUPABASE_ANON_KEY = 'sb_publishable_1XbFNCltITQ6T5WaRJPL_A_p61KDu9f';
+const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+  auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true},
+  realtime:{params:{eventsPerSecond:12}}
+});
+
+const $=id=>document.getElementById(id);
+let session=null, playerId=null, nickname='Rider', coins=0, selectedColor='#00f6ff';
+let inventory=[], equipped='pulse-bike', channel=null;
+const scene=new THREE.Scene(); scene.background=new THREE.Color(0x050612); scene.fog=new THREE.FogExp2(0x08091c,0.00155);
+const camera=new THREE.PerspectiveCamera(70,innerWidth/innerHeight,.1,1800);
+const renderer=new THREE.WebGLRenderer({antialias:true,powerPreference:'high-performance'});
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.7));renderer.setSize(innerWidth,innerHeight);renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;document.body.appendChild(renderer.domElement);
+scene.add(new THREE.HemisphereLight(0x7abfff,0x17051e,1.25));
+const sun=new THREE.DirectionalLight(0x9feaff,1.5);sun.position.set(-80,140,60);sun.castShadow=true;scene.add(sun);
+const grid=new THREE.GridHelper(1200,120,0x124b70,0x14203c);grid.position.y=-1.1;grid.material.transparent=true;grid.material.opacity=.22;scene.add(grid);
+
+function terrainHeight(x,z){
+ const hills=Math.sin(x*.012)*5+Math.cos(z*.014)*4+Math.sin((x+z)*.021)*2.5;
+ const ridge=Math.max(0,Math.sin(x*.004+z*.003))*5;
+ return hills+ridge-3;
+}
+function makeTerrain(){
+ const size=1200,div=180,geo=new THREE.PlaneGeometry(size,size,div,div);geo.rotateX(-Math.PI/2);
+ const p=geo.attributes.position;
+ for(let i=0;i<p.count;i++){const x=p.getX(i),z=p.getZ(i);p.setY(i,terrainHeight(x,z));}
+ geo.computeVertexNormals();
+ const mat=new THREE.MeshStandardMaterial({color:0x10102b,metalness:.22,roughness:.78,wireframe:false});
+ const mesh=new THREE.Mesh(geo,mat);mesh.receiveShadow=true;scene.add(mesh);
+ const wire=new THREE.Mesh(geo,new THREE.MeshBasicMaterial({color:0x143d70,wireframe:true,transparent:true,opacity:.18}));wire.position.y=.045;scene.add(wire);
+}
+makeTerrain();
+
+function neonLine(points,color=0x00dfff,opacity=.7){
+ const g=new THREE.BufferGeometry().setFromPoints(points);
+ const m=new THREE.LineBasicMaterial({color,transparent:true,opacity});
+ const l=new THREE.Line(g,m);scene.add(l);return l;
+}
+function addRidge(x,z,len,angle,color){
+ const pts=[];for(let i=0;i<=24;i++){let t=i/24-.5;pts.push(new THREE.Vector3(x+Math.cos(angle)*t*len,terrainHeight(x+Math.cos(angle)*t*len,z+Math.sin(angle)*t*len)+.25,z+Math.sin(angle)*t*len));}
+ neonLine(pts,color,.85);
+}
+for(let i=0;i<80;i++){const x=(Math.random()-.5)*1000,z=(Math.random()-.5)*1000;addRidge(x,z,20+Math.random()*65,Math.random()*Math.PI,Math.random()>.5?0x00cfff:0xff28d7);}
+
+// Cave: dark arched tunnel, with glowing rim and inner guide lights.
+function createCave(x,z){
+ const group=new THREE.Group();group.position.set(x,terrainHeight(x,z),z);
+ const shell=new THREE.Mesh(new THREE.TorusGeometry(13,4,12,48,Math.PI),new THREE.MeshStandardMaterial({color:0x090b20,roughness:.9,side:THREE.DoubleSide}));
+ shell.rotation.z=Math.PI; shell.position.y=1;group.add(shell);
+ const rim=new THREE.Mesh(new THREE.TorusGeometry(13,0.22,8,64,Math.PI),new THREE.MeshBasicMaterial({color:0x00dfff}));
+ rim.rotation.z=Math.PI;rim.position.y=1;group.add(rim);
+ const inside=new THREE.Mesh(new THREE.BoxGeometry(25,13,38),new THREE.MeshStandardMaterial({color:0x03040c,roughness:1}));
+ inside.position.set(0,-5,-16);group.add(inside);
+ for(let j=0;j<7;j++){const light=new THREE.PointLight(j%2?0xff2bd6:0x00eaff,2,18);light.position.set((j%2?1:-1)*8,-1,-j*5);group.add(light);}
+ scene.add(group);
+}
+createCave(70,-85);createCave(-210,160);createCave(260,240);
+
+function makeBike(color=0x00f6ff){
+ const group=new THREE.Group();
+ const glow=new THREE.MeshBasicMaterial({color});
+ const dark=new THREE.MeshStandardMaterial({color:0x101526,metalness:.8,roughness:.25});
+ const body=new THREE.Mesh(new THREE.BoxGeometry(1.05,.48,2.1),dark);body.position.y=.75;group.add(body);
+ const tank=new THREE.Mesh(new THREE.SphereGeometry(.55,16,12),glow);tank.scale.set(.75,.38,1.05);tank.position.set(0,1.12,-.1);group.add(tank);
+ const wheelMat=new THREE.MeshStandardMaterial({color:0x05070c,metalness:.4,roughness:.7});
+ for(const z of [-1.25,1.2]){const wheel=new THREE.Mesh(new THREE.TorusGeometry(.48,.13,10,24),wheelMat);wheel.rotation.y=Math.PI/2;wheel.position.set(0,.5,z);group.add(wheel);const hub=new THREE.Mesh(new THREE.TorusGeometry(.19,.035,8,18),glow);hub.rotation.y=Math.PI/2;hub.position.set(0,.5,z);group.add(hub);}
+ const beam=new THREE.Mesh(new THREE.BoxGeometry(.13,.1,.7),glow);beam.position.set(0,.82,-1.45);group.add(beam);
+ const rider=new THREE.Mesh(new THREE.SphereGeometry(.34,14,12),new THREE.MeshStandardMaterial({color:0x171b30}));rider.position.set(0,1.48,-.05);group.add(rider);
+ const head=new THREE.Mesh(new THREE.SphereGeometry(.2,12,12),glow);head.position.set(0,1.55,-.25);group.add(head);
+ group.userData.glow=glow;return group;
+}
+const bike=makeBike();scene.add(bike);
+const trailMaterial=new THREE.MeshBasicMaterial({color:selectedColor,transparent:true,opacity:.9});
+let trailPoints=[],trailMesh=null,lastTrail=0,trailDistance=0;
+function updateTrail(dt){
+ const pos=bike.position;
+ if(performance.now()-lastTrail>65){trailPoints.push(new THREE.Vector3(pos.x,pos.y+.13,pos.z+1.25));lastTrail=performance.now();}
+ // A trail grows as the rider travels; segments more than 15 m behind fade out.
+ let distance=0;for(let i=trailPoints.length-1;i>0;i--){distance+=trailPoints[i].distanceTo(trailPoints[i-1]);if(distance>15){trailPoints.splice(0,i);break;}}
+ if(trailPoints.length>1){
+   if(trailMesh){scene.remove(trailMesh);trailMesh.geometry.dispose();}
+   const curve=new THREE.CatmullRomCurve3(trailPoints);
+   trailMesh=new THREE.Mesh(new THREE.TubeGeometry(curve,Math.max(8,trailPoints.length*2),.075,5,false),trailMaterial);scene.add(trailMesh);
+ }
+}
+
+const remotes=new Map();
+function remoteBike(id,color){
+ const b=makeBike(color||0xff2bd6);scene.add(b);remotes.set(id,b);return b;
+}
+function setStatus(s){$('status').textContent=s;}
+function hexNumber(hex){return parseInt(hex.replace('#',''),16)||0x00f6ff;}
+let speed=0,heading=0,steer=0,boosting=false;
+const keys={};
+addEventListener('keydown',e=>{keys[e.key.toLowerCase()]=true;if(e.key.toLowerCase()==='e')openShop();if(e.key.toLowerCase()==='r')resetBike();});
+addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);
+function hold(id,key){const el=$(id);el.addEventListener('pointerdown',e=>{e.preventDefault();keys[key]=true});['pointerup','pointerleave','pointercancel'].forEach(ev=>el.addEventListener(ev,()=>keys[key]=false));}
+hold('left','a');hold('right','d');hold('gas','w');hold('boost','shift');
+let mouseDown=false,lastX=0,cameraYaw=0;
+renderer.domElement.addEventListener('pointerdown',e=>{mouseDown=true;lastX=e.clientX});
+addEventListener('pointerup',()=>mouseDown=false);
+addEventListener('pointermove',e=>{if(mouseDown){cameraYaw-=(e.clientX-lastX)*.004;lastX=e.clientX}});
+function resetBike(){bike.position.set(0,terrainHeight(0,0)+.7,0);speed=0;heading=0;}
+function openShop(){ $('shop').style.display='flex';$('shopCoins').textContent=coins;renderShop(); }
+$('shopBtn').onclick=openShop;$('closeShop').onclick=()=>$('shop').style.display='none';
+$('colorBtn').onclick=()=>{const colors=['#00f6ff','#ff2bd6','#9dff00','#a56bff','#ff9c27'];selectedColor=colors[(colors.indexOf(selectedColor)+1)%colors.length];trailMaterial.color.set(selectedColor);bike.userData.glow.color.set(selectedColor);};
+const catalog=[
+ {id:'pulse-bike',name:'PULSE BIKE',desc:'Ausgewogenes Neon-Motorrad',cost:0,color:'#00f6ff'},
+ {id:'violet-phantom',name:'VIOLET PHANTOM',desc:'Violette Karosserie und Spur',cost:250,color:'#a56bff'},
+ {id:'pink-comet',name:'PINK COMET',desc:'Pinkes Licht und schnelles Design',cost:500,color:'#ff2bd6'},
+ {id:'toxic-runner',name:'TOXIC RUNNER',desc:'Grün leuchtende Maschine',cost:850,color:'#9dff00'}
+];
+function renderShop(){
+ $('shopItems').innerHTML='';
+ for(const item of catalog){
+  const owned=inventory.includes(item.id)||item.cost===0;
+  const div=document.createElement('div');div.className='item';
+  const title=document.createElement('strong');title.textContent=item.name;
+  const desc=document.createElement('small');desc.textContent=item.desc+' · '+item.cost+' Coins';
+  const btn=document.createElement('button');btn.textContent=owned?(equipped===item.id?'AUSGERÜSTET':'AUSRÜSTEN'):'KAUFEN';
+  btn.onclick=()=>shopAction(item,owned);
+  div.append(title,desc,btn);$('shopItems').append(div);
+ }
+}
+async function shopAction(item,owned){
+ if(!session){alert('Bitte zuerst online anmelden.');return;}
+ if(!owned){
+  const {data,error}=await supabase.rpc('buy_neon_item',{item_code:item.id});
+  if(error){alert('Kauf nicht möglich: '+error.message);return;}
+  coins=data.coins;inventory=data.inventory||inventory;
+ }else{
+  const {data,error}=await supabase.rpc('equip_neon_item',{item_code:item.id});
+  if(error){alert('Ausrüsten nicht möglich: '+error.message);return;}
+  inventory=data.inventory||inventory;
+ }
+ equipped=item.id;selectedColor=item.color;trailMaterial.color.set(selectedColor);bike.userData.glow.color.set(selectedColor);
+ $('coins').textContent=coins;$('shopCoins').textContent=coins;renderShop();
+}
+async function loadProfile(){
+ const {data,error}=await supabase.from('neon_profiles').select('coins,nickname,equipped_item').eq('id',session.user.id).maybeSingle();
+ if(error)throw error;
+ if(data){coins=data.coins??0;nickname=data.nickname||nickname;equipped=data.equipped_item||'pulse-bike';}
+ const {data:inv,error:ie}=await supabase.from('neon_inventory').select('item_code').eq('user_id',session.user.id);
+ if(ie)throw ie;inventory=(inv||[]).map(x=>x.item_code);if(!inventory.includes('pulse-bike'))inventory.push('pulse-bike');
+ const current=catalog.find(x=>x.id===equipped)||catalog[0];selectedColor=current.color;trailMaterial.color.set(selectedColor);bike.userData.glow.color.set(selectedColor);
+ $('coins').textContent=coins;
+}
+async function startOnline(){
+ nickname=$('nickname').value.trim().slice(0,16)||'Rider';
+ setStatus('Melde Spieler an …');
+ let {data:{session:s}}=await supabase.auth.getSession();
+ if(!s){const {data,error}=await supabase.auth.signInAnonymously();if(error)throw error;s=data.session;}
+ session=s;playerId=s.user.id;
+ const {error:upsertError}=await supabase.from('neon_profiles').upsert({id:playerId,nickname},{onConflict:'id'});
+ if(upsertError)throw upsertError;
+ await loadProfile();
+ channel=supabase.channel('neon-rift-open-world',{config:{presence:{key:playerId},broadcast:{self:false}}});
+ channel.on('presence',{event:'sync'},()=>syncPresence());
+ channel.on('broadcast',{event:'rider'},({payload})=>receiveRider(payload));
+ const {error}=await channel.subscribe(async status=>{
+  if(status==='SUBSCRIBED'){
+   await channel.track({id:playerId,nickname,color:selectedColor,online_at:new Date().toISOString()});
+   setStatus('ONLINE · NEON RIFT WELT');
+  }
+ });
+ if(error)throw error;
+ $('login').style.display='none';
+}
+function syncPresence(){
+ const state=channel.presenceState();const active=new Set();
+ for(const [key,entries] of Object.entries(state)){
+  if(key===playerId)continue;
+  const entry=entries[entries.length-1];active.add(key);
+  if(!remotes.has(key))remoteBike(key,hexNumber(entry.color||'#ff2bd6'));
+ }
+ for(const [id,obj] of remotes){if(!active.has(id)){scene.remove(obj);remotes.delete(id);}}
+ $('players').textContent=active.size+1;
+}
+function receiveRider(p){
+ if(!p||p.id===playerId)return;
+ let b=remotes.get(p.id);if(!b)b=remoteBike(p.id,hexNumber(p.color||'#ff2bd6'));
+ b.position.set(p.x,p.y,p.z);b.rotation.y=p.heading||0;
+}
+let lastBroadcast=0;
+async function broadcastState(){
+ if(!channel||channel.state!=='joined')return;
+ if(performance.now()-lastBroadcast<100)return;lastBroadcast=performance.now();
+ channel.send({type:'broadcast',event:'rider',payload:{id:playerId,nickname,x:bike.position.x,y:bike.position.y,z:bike.position.z,heading,color:selectedColor}});
+}
+const clock=new THREE.Clock();
+function animate(){
+ requestAnimationFrame(animate);const dt=Math.min(clock.getDelta(),.04);
+ const forward=keys.w||keys.arrowup,back=keys.s||keys.arrowdown,left=keys.a||keys.arrowleft,right=keys.d||keys.arrowright;
+ const boost=keys.shift;
+ const target=forward?boost?36:24:back?-10:0;
+ speed=THREE.MathUtils.damp(speed,target,forward?2.2:3.2,dt);
+ steer=(right?1:0)-(left?1:0);
+ if(Math.abs(speed)>.5)heading+=steer*dt*(1.55*Math.min(1,Math.abs(speed)/12))*Math.sign(speed);
+ bike.position.x+=Math.sin(heading)*speed*dt;
+ bike.position.z-=Math.cos(heading)*speed*dt;
+ bike.position.y=terrainHeight(bike.position.x,bike.position.z)+.72;
+ bike.rotation.y=heading;bike.rotation.z=-steer*.12;
+ updateTrail(dt);
+ const camOffset=new THREE.Vector3(Math.sin(heading+cameraYaw)*10,6.2,Math.cos(heading+cameraYaw)*10);
+ const desired=bike.position.clone().add(camOffset);camera.position.lerp(desired,1-Math.pow(.001,dt));camera.lookAt(bike.position.clone().add(new THREE.Vector3(0,1.1,0)));
+ $('speed').textContent=Math.round(Math.abs(speed)*3.6);
+ broadcastState();renderer.render(scene,camera);
+}
+animate();
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)});
+$('start').onclick=async()=>{
+ $('start').disabled=true;setStatus('Verbinde mit Supabase …');
+ try{await startOnline();}catch(e){console.error(e);setStatus('Verbindungsfehler');alert('NEON RIFT konnte nicht online starten: '+(e.message||e)+'\nPrüfe SQL-Setup und Anonymous Auth in Supabase.');$('start').disabled=false;}
+};
+addEventListener('beforeunload',()=>{if(channel)supabase.removeChannel(channel)});
+</script>
+</body>
+</html>
